@@ -30,7 +30,6 @@
 #include <utils/Log.h>
 #include <string.h>
 #include "bt_vendor_brcm.h"
-#include <stdio.h>
 
 /******************************************************************************
 **  Externs
@@ -38,8 +37,6 @@
 int userial_set_port(char *p_conf_name, char *p_conf_value, int param);
 int hw_set_patch_file_path(char *p_conf_name, char *p_conf_value, int param);
 int hw_set_patch_file_name(char *p_conf_name, char *p_conf_value, int param);
-int hw_set_pre_patch_file_name(char *p_conf_name, char *p_conf_value, int param);
-int userial_set_force_use_2_stop_bits(char *p_conf_name, char *p_conf_value, int param);
 #if (VENDOR_LIB_RUNTIME_TUNING_ENABLED == TRUE)
 int hw_set_patch_settlement_delay(char *p_conf_name, char *p_conf_value, int param);
 #endif
@@ -73,9 +70,6 @@ static const conf_entry_t conf_table[] = {
     {"UartPort", userial_set_port, 0},
     {"FwPatchFilePath", hw_set_patch_file_path, 0},
     {"FwPatchFileName", hw_set_patch_file_name, 0},
-    {"FwPrePatchFileName", hw_set_pre_patch_file_name, 0},
-    {"UartForceUse2StopBits", userial_set_force_use_2_stop_bits, 0},
-
 #if (VENDOR_LIB_RUNTIME_TUNING_ENABLED == TRUE)
     {"FwPatchSettlementDelay", hw_set_patch_settlement_delay, 0},
 #endif

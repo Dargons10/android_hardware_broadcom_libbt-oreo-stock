@@ -41,17 +41,12 @@
 #include <cutils/properties.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
-#include <unistd.h>
 #include "bt_hci_bdroid.h"
 #include "bt_vendor_brcm.h"
 #include "esco_parameters.h"
 #include "userial.h"
 #include "userial_vendor.h"
 #include "upio.h"
-#ifdef SAMSUNG_BLUETOOTH
-#include <samsung_macloader.h>
-#endif
 
 /******************************************************************************
 **  Constants & Macros
@@ -65,14 +60,6 @@
 #define BTHWDBG(param, ...) {ALOGD(param, ## __VA_ARGS__);}
 #else
 #define BTHWDBG(param, ...) {}
-#endif
-
-#ifndef BTHW_FW_EXTENDED_CONFIGURATION
-#define BTHW_FW_EXTENDED_CONFIGURATION FALSE
-#endif
-
-#ifndef BTHW_FW_EXTENDED_CONFIGURATION_SCO_CODEC
-#define BTHW_FW_EXTENDED_CONFIGURATION_SCO_CODEC SCO_CODEC_CVSD
 #endif
 
 #define FW_PATCHFILE_EXTENSION      ".hcd"
@@ -120,15 +107,6 @@
       next 2 bytes are for codec type */
 #define SCO_CODEC_PARAM_SIZE                    3
 
-#if (USE_AXI_BRIDGE_LOCK == TRUE)
-#define BTLOCK_DEV "/dev/btlock"
-static int btlock_cookie = 'B' | 'T'<<8 | '3'<<16 | '5'<<24;
-struct btlock {
-    int lock;
-    int cookie;
-};
-#endif
-
 /******************************************************************************
 **  Local type definitions
 ******************************************************************************/
@@ -142,8 +120,7 @@ enum {
     HW_CFG_DL_MINIDRIVER,
     HW_CFG_DL_FW_PATCH,
     HW_CFG_SET_UART_BAUD_2,
-    HW_CFG_SET_BD_ADDR,
-    HW_CFG_DL_FW_PRE_PATCH
+    HW_CFG_SET_BD_ADDR
 #if (USE_CONTROLLER_BDADDR == TRUE)
     , HW_CFG_READ_BD_ADDR
 #endif
@@ -196,7 +173,6 @@ extern uint8_t vnd_local_bd_addr[BD_ADDR_LEN];
 
 static char fw_patchfile_path[256] = FW_PATCHFILE_LOCATION;
 static char fw_patchfile_name[128] = { 0 };
-static char fw_prepatch_name[384] = FW_PRE_PATCH;
 #if (VENDOR_LIB_RUNTIME_TUNING_ENABLED == TRUE)
 static int fw_patch_settlement_delay = -1;
 #endif
@@ -284,14 +260,6 @@ static uint8_t sco_bus_wbs_clock_rate = INVALID_SCO_CLOCK_RATE;
 ******************************************************************************/
 static void hw_sco_i2spcm_config(uint16_t codec);
 static void hw_sco_i2spcm_config_from_command(void *p_mem, uint16_t codec);
-
-/******************************************************************************
-**  SCO configuration related functions
-******************************************************************************/
-#if (SCO_CFG_INCLUDED == TRUE)
-void hw_sco_config(void);
-static int hw_set_SCO_codec(uint16_t codec);
-#endif
 
 /******************************************************************************
 **  Controller Initialization Static Functions
@@ -450,54 +418,6 @@ static int hw_strncmp (const char *p_str1, const char *p_str2, const int len)
     return 0;
 }
 
-#ifdef SAMSUNG_BLUETOOTH
-/*******************************************************************************
-**
-** Function         hw_samsung_bluetooth_type
-**
-** Description      Returns the type of bluetooth chip present in samsung
-**                  device.
-**
-** Returns          Returns char* (bluetooth type)
-**
-*******************************************************************************/
-static const char *hw_samsung_bluetooth_type()
-{
-    char buf[10];
-    int fd;
-    ssize_t nread;
-
-    fd = open(CID_PATH, O_RDONLY);
-    if (fd < 0) {
-        ALOGE("Couldn't open file %s for reading", CID_PATH);
-        return NULL;
-    }
-
-    nread = read(fd, buf, sizeof(buf));
-    close(fd);
-    if (nread <= 0) {
-        return NULL;
-    }
-
-    if (strncmp(buf, "murata", 6) == 0)
-        return "murata";
-
-    if (strncmp(buf, "semco3rd", 8) == 0)
-        return "semco3rd";
-
-    if (strncmp(buf, "semcosh", 7) == 0)
-        return "semcosh";
-
-    if (strncmp(buf, "semco", 5) == 0)
-        return "semco";
-
-    if (strncmp(buf, "wisol", 5) == 0)
-        return "wisol";
-
-    return NULL;
-}
-#endif
-
 /*******************************************************************************
 **
 ** Function         hw_config_findpatch
@@ -543,28 +463,9 @@ static uint8_t hw_config_findpatch(char *p_chip_id_str)
         while ((dp = readdir(dirp)) != NULL)
         {
             /* Check if filename starts with chip-id name */
-            int cmp;
-
-            cmp = hw_strncmp(dp->d_name, p_chip_id_str, strlen(p_chip_id_str));
-            if (cmp == 0)
+            if ((hw_strncmp(dp->d_name, p_chip_id_str, strlen(p_chip_id_str)) \
+                ) == 0)
             {
-#ifdef SAMSUNG_BLUETOOTH
-                const char *type = hw_samsung_bluetooth_type();
-
-                if (type != NULL) {
-                    const char *needle;
-
-                    BTHWDBG("Looking for Samsung %s patchfile flavour in %s",
-                            type,
-                            dp->d_name);
-
-                    needle = strstr(dp->d_name, type);
-                    if (needle == NULL) {
-                        continue;
-                    }
-                }
-#endif
-
                 /* Check if it has .hcd extenstion */
                 filenamelen = strlen(dp->d_name);
                 if ((filenamelen >= FW_PATCHFILE_EXTENSION_LEN) &&
@@ -704,53 +605,6 @@ static uint8_t hw_config_read_bdaddr(HC_BT_HDR *p_buf)
 }
 #endif // (USE_CONTROLLER_BDADDR == TRUE)
 
-#if (USE_AXI_BRIDGE_LOCK == TRUE)
-/*******************************************************************************
-**
-** Function         axi_bridge_lock
-**
-** Description      Take semaphore to prevent concurrent BT/WiFi firmware loading
-**
-*******************************************************************************/
-void axi_bridge_lock(int locked)
-{
-    int fd = -1;
-    struct btlock lock;
-    int ret = 0;
-
-    ALOGI("axi_bridge_lock: locked=%d", locked);
-
-    fd = open(BTLOCK_DEV, O_WRONLY);
-    if (fd < 0)
-    {
-        ALOGE("axi_bridge_lock open failed: %s (%d)",
-                strerror(errno), errno);
-        return;
-    }
-
-    lock.lock = locked;
-    lock.cookie = btlock_cookie;
-
-    if (locked)
-    {
-        while ((ret = write(fd, &lock, sizeof(lock))) != 0) {
-            ALOGE("axi_bridge_lock acquire: %s (%d)",
-                    strerror(errno), errno);
-            usleep(10000);
-        }
-    } else {
-        if (write(fd, &lock, sizeof(lock)) < 0)
-        {
-            ALOGE("axi_bridge_lock write failed: %s (%d)",
-                    strerror(errno), errno);
-        }
-    }
-
-    if (fd >= 0)
-        close(fd);
-}
-#endif // USE_AXI_BRIDGE_LOCK
-
 /*******************************************************************************
 **
 ** Function         hw_config_cback
@@ -800,44 +654,6 @@ void hw_config_cback(void *p_mem)
                 userial_vendor_set_baud( \
                     line_speed_to_userial_baud(UART_TARGET_BAUD_RATE) \
                 );
-
-                hw_cfg_cb.fw_fd = -1;
-
-                // load the prepatch
-                if (strlen(fw_prepatch_name) &&
-                        (hw_cfg_cb.fw_fd = open(fw_prepatch_name, O_RDONLY)) > -1)
-                {
-                    ALOGI("bt vendor lib: loading prepatch %s", fw_prepatch_name);
-                }
-
-                hw_cfg_cb.state = HW_CFG_DL_FW_PRE_PATCH;
-                // intentional fallthru
-
-            case HW_CFG_DL_FW_PRE_PATCH:
-                if (hw_cfg_cb.fw_fd > -1) {
-                    p_buf->len = read(hw_cfg_cb.fw_fd, p, HCI_CMD_PREAMBLE_SIZE);
-                    if (p_buf->len > 0)
-                    {
-                        if ((p_buf->len < HCI_CMD_PREAMBLE_SIZE) || \
-                            (opcode == HCI_VSC_LAUNCH_RAM))
-                        {
-                            ALOGW("firmware patch file might be altered!");
-                        }
-                        else
-                        {
-                            p_buf->len += read(hw_cfg_cb.fw_fd, \
-                                               p+HCI_CMD_PREAMBLE_SIZE,\
-                                               *(p+HCD_REC_PAYLOAD_LEN_BYTE));
-                            STREAM_TO_UINT16(opcode,p);
-                            is_proceeding = bt_vendor_cbacks->xmit_cb(opcode, \
-                                                    p_buf, hw_config_cback);
-                            break;
-                        }
-                    }
-
-                    close(hw_cfg_cb.fw_fd);
-                    hw_cfg_cb.fw_fd = -1;
-                }
 
                 /* read local name */
                 UINT16_TO_STREAM(p, HCI_READ_LOCAL_NAME);
@@ -944,10 +760,6 @@ void hw_config_cback(void *p_mem)
                 close(hw_cfg_cb.fw_fd);
                 hw_cfg_cb.fw_fd = -1;
 
-#if (USE_AXI_BRIDGE_LOCK == TRUE)
-                axi_bridge_lock(0);
-#endif
-
                 /* Normally the firmware patch configuration file
                  * sets the new starting baud rate at 115200.
                  * So, we need update host's baud rate accordingly.
@@ -1026,12 +838,7 @@ void hw_config_cback(void *p_mem)
             case HW_CFG_SET_BD_ADDR:
                 ALOGI("vendor lib fwcfg completed");
                 bt_vendor_cbacks->dealloc(p_buf);
-
-#if (SCO_CFG_INCLUDED == TRUE && BTHW_FW_EXTENDED_CONFIGURATION == TRUE)
-                hw_sco_config();
-#else
                 bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-#endif
 
                 hw_cfg_cb.state = 0;
 
@@ -1065,12 +872,7 @@ void hw_config_cback(void *p_mem)
 
                 ALOGI("vendor lib fwcfg completed");
                 bt_vendor_cbacks->dealloc(p_buf);
-
-#if (SCO_CFG_INCLUDED == TRUE && BTHW_FW_EXTENDED_CONFIGURATION == TRUE)
-                hw_sco_config();
-#else
                 bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-#endif
 
                 hw_cfg_cb.state = 0;
 
@@ -1087,15 +889,8 @@ void hw_config_cback(void *p_mem)
     } // if (p_buf != NULL)
 
     /* Free the RX event buffer */
-
-// On manta this causes a crash due to an overrun elsewhere.
-// Sad as it is, if we just do not do the free here we'll just leak less than 4K each time BT is turned on.
-// And since when it is turned off, the process dies, this realy only costs us 4K total.
-// I'm willing to part with 4K to avoid debugging bluedroid
-#ifndef MANTA_BUG
     if (bt_vendor_cbacks)
         bt_vendor_cbacks->dealloc(p_evt_buf);
-#endif
 
     if (is_proceeding == FALSE)
     {
@@ -1260,10 +1055,6 @@ static void hw_sco_i2spcm_cfg_cback(void *p_mem)
     ALOGI("sco I2S/PCM config result %d [0-Success, 1-Fail]", status);
     if (bt_vendor_cbacks)
     {
-#if (BTHW_FW_EXTENDED_CONFIGURATION == TRUE)
-        bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-        bt_vendor_cbacks->scocfg_cb(status);
-#endif
         bt_vendor_cbacks->audio_state_cb(status);
     }
 }
@@ -1325,9 +1116,6 @@ void hw_config_start(void)
     hw_cfg_cb.fw_fd = -1;
     hw_cfg_cb.f_set_baud_2 = FALSE;
 
-#ifdef BLUEDROID_ENABLE_V4L2
-    bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-#else
     /* Start from sending HCI_RESET */
 
     if (bt_vendor_cbacks)
@@ -1359,7 +1147,6 @@ void hw_config_start(void)
             bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_FAIL);
         }
     }
-#endif
 }
 
 /*******************************************************************************
@@ -1511,15 +1298,6 @@ void hw_sco_config(void)
      *  immediately with SCO_CODEC_CVSD by default.
      */
 
-#if (BTHW_FW_EXTENDED_CONFIGURATION == TRUE)
-    uint8_t ret_val = hw_set_SCO_codec(BTHW_FW_EXTENDED_CONFIGURATION_SCO_CODEC);
-    if (ret_val == -1 && bt_vendor_cbacks)
-    {
-        bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-        bt_vendor_cbacks->scocfg_cb(BT_VND_OP_RESULT_FAIL);
-        bt_vendor_cbacks->audio_state_cb(BT_VND_OP_RESULT_FAIL);
-    }
-#else
     if (SCO_INTERFACE_I2S == sco_bus_interface) {
         hw_sco_i2spcm_config(SCO_CODEC_CVSD);
     }
@@ -1528,7 +1306,6 @@ void hw_sco_config(void)
     {
         bt_vendor_cbacks->scocfg_cb(BT_VND_OP_RESULT_SUCCESS);
     }
-#endif
 }
 
 static void hw_sco_i2spcm_config_from_command(void *p_mem, uint16_t codec) {
@@ -1540,17 +1317,9 @@ static void hw_sco_i2spcm_config_from_command(void *p_mem, uint16_t codec) {
         bt_vendor_cbacks->dealloc(p_evt_buf);
 
     if (command_success)
-    {
         hw_sco_i2spcm_config(codec);
-    }
     else if (bt_vendor_cbacks)
-    {
-#if (BTHW_FW_EXTENDED_CONFIGURATION == TRUE)
-        bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-        bt_vendor_cbacks->scocfg_cb(BT_VND_OP_RESULT_FAIL);
-#endif
         bt_vendor_cbacks->audio_state_cb(BT_VND_OP_RESULT_FAIL);
-    }
 }
 
 
@@ -1613,14 +1382,7 @@ static void hw_sco_i2spcm_config(uint16_t codec)
             return;
     }
 
-    if (bt_vendor_cbacks)
-    {
-#if (BTHW_FW_EXTENDED_CONFIGURATION == TRUE)
-        bt_vendor_cbacks->fwcfg_cb(BT_VND_OP_RESULT_SUCCESS);
-        bt_vendor_cbacks->scocfg_cb(BT_VND_OP_RESULT_FAIL);
-#endif
-        bt_vendor_cbacks->audio_state_cb(BT_VND_OP_RESULT_FAIL);
-    }
+    bt_vendor_cbacks->audio_state_cb(BT_VND_OP_RESULT_FAIL);
 }
 
 /*******************************************************************************
@@ -1672,12 +1434,11 @@ static int hw_set_SCO_codec(uint16_t codec)
         else
         {
             /* Disable mSBC */
-            *p++ = (SCO_CODEC_PARAM_SIZE); /* set the parameter size */
+            *p++ = (SCO_CODEC_PARAM_SIZE - 2); /* set the parameter size */
             UINT8_TO_STREAM(p,0); /* disable */
-            UINT16_TO_STREAM(p,0); /* No need to specify codec info: */
 
             /* set the totall size of this packet */
-            p_buf->len = HCI_CMD_PREAMBLE_SIZE + SCO_CODEC_PARAM_SIZE;
+            p_buf->len = HCI_CMD_PREAMBLE_SIZE + SCO_CODEC_PARAM_SIZE - 2;
 
             p_set_SCO_codec_cback = hw_set_CVSD_codec_cback;
             if ((codec != SCO_CODEC_CVSD) && (codec != SCO_CODEC_NONE))
@@ -1764,25 +1525,6 @@ int hw_set_patch_file_name(char *p_conf_name, char *p_conf_value, int param)
 
     return 0;
 }
-
-/*******************************************************************************
-**
-** Function        hw_set_pre_patch_file_name
-**
-** Description     Give the specific firmware pre-patch filename
-**
-** Returns         0 : Success
-**                 Otherwise : Fail
-**
-*******************************************************************************/
-int hw_set_pre_patch_file_name(char *p_conf_name, char *p_conf_value, int param)
-{
-
-    strcpy(fw_prepatch_name, p_conf_value);
-
-    return 0;
-}
-
 
 #if (VENDOR_LIB_RUNTIME_TUNING_ENABLED == TRUE)
 /*******************************************************************************

@@ -18,10 +18,6 @@ ifeq ($(strip $(USE_BLUETOOTH_BCM4343)),true)
 LOCAL_CFLAGS += -DUSE_BLUETOOTH_BCM4343
 endif
 
-ifeq ($(BOARD_HAVE_BCM_FM), true)
-LOCAL_CFLAGS += -DBLUEDROID_ENABLE_V4L2
-endif
-
 LOCAL_SRC_FILES := \
         src/bt_vendor_brcm.c \
         src/hardware.c \
@@ -39,8 +35,6 @@ LOCAL_C_INCLUDES += \
 LOCAL_C_INCLUDES += $(bdroid_C_INCLUDES)
 LOCAL_CFLAGS += $(bdroid_CFLAGS)
 
-LOCAL_HEADER_LIBRARIES := libutils_headers
-
 ifneq ($(BOARD_HAVE_BLUETOOTH_BCM_A2DP_OFFLOAD),)
   LOCAL_STATIC_LIBRARIES := libbt-brcm_a2dp
 endif
@@ -54,15 +48,6 @@ LOCAL_MODULE_TAGS := optional
 LOCAL_MODULE_CLASS := SHARED_LIBRARIES
 LOCAL_MODULE_OWNER := broadcom
 LOCAL_PROPRIETARY_MODULE := true
-
-ifeq ($(BOARD_HAVE_SAMSUNG_BLUETOOTH),true)
-    LOCAL_CFLAGS += -DSAMSUNG_BLUETOOTH
-    LOCAL_C_INCLUDES += hardware/samsung/macloader/include
-endif
-
-ifeq ($(BCM_BLUETOOTH_MANTA_BUG), true)
-    LOCAL_CFLAGS += -DMANTA_BUG
-endif
 
 include $(LOCAL_PATH)/vnd_buildcfg.mk
 
